@@ -125,6 +125,33 @@ gpio_out_write(struct gpio_out g, uint32_t val)
         regs->BSRR = g.bit << 16;
 }
 
+// If 'm' is on the same port as 'g', update 'g' so that
+// gpio_out_toggle_noirq(*g) toggles both pins with a single register
+// write and return 1.  Otherwise return 0.  Both pins must have been
+// set (gpio_out_setup() or gpio_out_write()) since they were last
+// toggled, and the call must be repeated after any later write.  The
+// resulting 'g' must only be used with gpio_out_toggle_noirq().
+int
+gpio_out_merge(struct gpio_out *g, struct gpio_out m)
+{
+    if (g->regs != m.regs)
+        return 0;
+    g->bit |= m.bit;
+    return 1;
+}
+
+// Toggle two pins on different ports with back-to-back register writes
+void
+gpio_out_toggle_pair_noirq(struct gpio_out a, struct gpio_out b)
+{
+    GPIO_TypeDef *ra = a.regs, *rb = b.regs;
+    uint32_t odr_a = ra->ODR ^ a.bit, odr_b = rb->ODR ^ b.bit;
+    // Two adjacent stores (the compiler may not schedule code between)
+    asm volatile("str %0, [%1]\n    str %2, [%3]"
+                 : : "l"(odr_a), "l"(&ra->ODR), "l"(odr_b), "l"(&rb->ODR)
+                 : "memory");
+}
+
 
 struct gpio_in
 gpio_in_setup(uint32_t pin, int32_t pull_up)

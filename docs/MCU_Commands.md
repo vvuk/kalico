@@ -149,6 +149,14 @@ This section lists some commonly used config commands.
   invert_step=-1 will setup for stepping on both the rising and
   falling edges of the step pin.
 
+* `config_stepper_mirror oid=%c is_dir=%c pin=%u invert=%c` : This
+  optional command (only available when the micro-controller code is
+  built with CONFIG_WANT_STEPPER_MIRROR) configures 'pin' as a digital
+  output that carries a copy of the stepper's step pin (is_dir=0) or
+  dir pin (is_dir=1). The copy has the same level as the stepper's
+  pin, or the opposite level if 'invert' is set. It must be sent
+  after `config_stepper` and before the stepper is used.
+
 * `config_endstop oid=%c pin=%c pull_up=%c stepper_count=%c` : This
   command creates an internal "endstop" object. It is used to specify
   the endstop pins and to enable "homing" operations (see the

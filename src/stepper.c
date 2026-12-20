@@ -52,6 +52,14 @@ struct stepper {
     struct trsync_signal stop_signal;
     // gcc (pre v6) does better optimization when uint8_t are bitfields
     uint8_t flags : 8;
+#if CONFIG_WANT_STEPPER_MIRROR
+    // Mirror pins (copies of step/dir for a logic analyzer).  When a
+    // mirror is on the same port as its pin it is merged into
+    // step_pin/dir_pin (one gpio write toggles both); step_real and
+    // dir_real always refer to the stepper's own pins only.
+    uint8_t mirror_flags;
+    struct gpio_out step_real, dir_real, step_mirror, dir_mirror;
+#endif
 };
 
 enum { POSITION_BIAS=0x40000000 };
@@ -60,6 +68,46 @@ enum {
     SF_LAST_DIR=1<<0, SF_NEXT_DIR=1<<1, SF_INVERT_STEP=1<<2, SF_NEED_RESET=1<<3,
     SF_SINGLE_SCHED=1<<4, SF_OPTIMIZED_PATH=1<<5, SF_HAVE_ADD=1<<6
 };
+
+enum {
+    MIR_STEP=1<<0, MIR_STEP_SEP=1<<1, MIR_STEP_INV=1<<2,
+    MIR_DIR=1<<3, MIR_DIR_SEP=1<<4, MIR_DIR_INV=1<<5
+};
+
+// Toggle the step pin.  If 'mstep' then also toggle the step mirror
+// pin (only used when it is on a different port than the step pin).
+static __always_inline void
+stepper_step_toggle(struct stepper *s, int mstep)
+{
+#if CONFIG_WANT_STEPPER_MIRROR && CONFIG_HAVE_GPIO_OUT_PAIR
+    if (mstep) {
+        gpio_out_toggle_pair_noirq(s->step_pin, s->step_mirror);
+        return;
+    }
+#endif
+    gpio_out_toggle_noirq(s->step_pin);
+#if CONFIG_WANT_STEPPER_MIRROR && !CONFIG_HAVE_GPIO_OUT_PAIR
+    if (mstep)
+        gpio_out_toggle_noirq(s->step_mirror);
+#endif
+}
+
+// Toggle the dir pin (and a dir mirror pin on a different port)
+static __always_inline void
+stepper_dir_toggle(struct stepper *s)
+{
+#if CONFIG_WANT_STEPPER_MIRROR && CONFIG_HAVE_GPIO_OUT_PAIR
+    if (s->mirror_flags & MIR_DIR_SEP) {
+        gpio_out_toggle_pair_noirq(s->dir_pin, s->dir_mirror);
+        return;
+    }
+#endif
+    gpio_out_toggle_noirq(s->dir_pin);
+#if CONFIG_WANT_STEPPER_MIRROR && !CONFIG_HAVE_GPIO_OUT_PAIR
+    if (s->mirror_flags & MIR_DIR_SEP)
+        gpio_out_toggle_noirq(s->dir_mirror);
+#endif
+}
 
 // Setup a stepper for the next move in its queue
 static uint_fast8_t
@@ -114,7 +162,7 @@ stepper_load_next(struct stepper *s)
             if (s->flags & SF_SINGLE_SCHED)
                 while (timer_is_before(timer_read_time(), min_next_time))
                     ;
-            gpio_out_toggle_noirq(s->dir_pin);
+            stepper_dir_toggle(s);
             uint32_t curtime = timer_read_time();
             min_next_time = curtime + s->step_pulse_ticks;
             if (timer_is_before(s->time.waketime, min_next_time))
@@ -125,7 +173,7 @@ stepper_load_next(struct stepper *s)
 
     // Set new direction (if needed)
     if (need_dir_change)
-        gpio_out_toggle_noirq(s->dir_pin);
+        stepper_dir_toggle(s);
     return SF_RESCHEDULE;
 }
 
@@ -136,11 +184,11 @@ stepper_load_next(struct stepper *s)
 #endif
 
 // Optimized step function to step on each step pin edge
-static uint_fast8_t
-stepper_event_edge(struct timer *t)
+static __always_inline uint_fast8_t
+stepper_event_edge_m(struct timer *t, int mstep)
 {
     struct stepper *s = container_of(t, struct stepper, time);
-    gpio_out_toggle_noirq(s->step_pin);
+    stepper_step_toggle(s, mstep);
     uint32_t count = s->count - 1;
     if (likely(count)) {
         s->count = count;
@@ -151,37 +199,49 @@ stepper_event_edge(struct timer *t)
     return stepper_load_next(s);
 }
 
+static uint_fast8_t
+stepper_event_edge(struct timer *t)
+{
+    return stepper_event_edge_m(t, 0);
+}
+
 #define AVR_STEP_TICKS 40 // minimum instructions between step gpio pulses
 #if HAVE_AVR_OPTIMIZATION
  DECL_CONSTANT("STEPPER_OPTIMIZED_UNSTEP", AVR_STEP_TICKS);
 #endif
 
 // AVR optimized step function
-static uint_fast8_t
-stepper_event_avr(struct timer *t)
+static __always_inline uint_fast8_t
+stepper_event_avr_m(struct timer *t, int mstep)
 {
     struct stepper *s = container_of(t, struct stepper, time);
-    gpio_out_toggle_noirq(s->step_pin);
+    stepper_step_toggle(s, mstep);
     uint16_t *pcount = (void*)&s->count, count = *pcount - 1;
     if (likely(count)) {
         *pcount = count;
         s->time.waketime += s->interval;
-        gpio_out_toggle_noirq(s->step_pin);
+        stepper_step_toggle(s, mstep);
         if (s->flags & SF_HAVE_ADD)
             s->interval += s->add;
         return SF_RESCHEDULE;
     }
     uint_fast8_t ret = stepper_load_next(s);
-    gpio_out_toggle_noirq(s->step_pin);
+    stepper_step_toggle(s, mstep);
     return ret;
 }
 
-// Regular "fully scheduled" step function
 static uint_fast8_t
-stepper_event_full(struct timer *t)
+stepper_event_avr(struct timer *t)
+{
+    return stepper_event_avr_m(t, 0);
+}
+
+// Regular "fully scheduled" step function
+static __always_inline uint_fast8_t
+stepper_event_full_m(struct timer *t, int mstep)
 {
     struct stepper *s = container_of(t, struct stepper, time);
-    gpio_out_toggle_noirq(s->step_pin);
+    stepper_step_toggle(s, mstep);
     uint32_t curtime = timer_read_time();
     uint32_t min_next_time = curtime + s->step_pulse_ticks;
     uint32_t count = s->count - 1;
@@ -206,6 +266,37 @@ reschedule_min:
     return SF_RESCHEDULE;
 }
 
+static uint_fast8_t
+stepper_event_full(struct timer *t)
+{
+    return stepper_event_full_m(t, 0);
+}
+
+#if CONFIG_WANT_STEPPER_MIRROR
+// Step function variants for steppers with a step mirror pin on a
+// different port than the step pin.  Steppers without such a mirror
+// never use these functions.
+#if HAVE_EDGE_OPTIMIZATION
+static uint_fast8_t
+stepper_event_edge_mirror(struct timer *t)
+{
+    return stepper_event_edge_m(t, 1);
+}
+#endif
+#if HAVE_AVR_OPTIMIZATION
+static uint_fast8_t
+stepper_event_avr_mirror(struct timer *t)
+{
+    return stepper_event_avr_m(t, 1);
+}
+#endif
+static uint_fast8_t
+stepper_event_full_mirror(struct timer *t)
+{
+    return stepper_event_full_m(t, 1);
+}
+#endif
+
 // Optimized entry point for step function (may be inlined into sched.c code)
 uint_fast8_t
 stepper_event(struct timer *t)
@@ -228,6 +319,10 @@ command_config_stepper(uint32_t *args)
         s->flags = SF_SINGLE_SCHED;
     s->step_pin = gpio_out_setup(args[1], s->flags & SF_INVERT_STEP);
     s->dir_pin = gpio_out_setup(args[2], 0);
+#if CONFIG_WANT_STEPPER_MIRROR
+    s->step_real = s->step_pin;
+    s->dir_real = s->dir_pin;
+#endif
     s->position = -POSITION_BIAS;
     s->step_pulse_ticks = args[4];
     move_queue_setup(&s->mq, sizeof(struct stepper_move));
@@ -254,6 +349,81 @@ stepper_oid_lookup(uint8_t oid)
 {
     return oid_lookup(oid, command_config_stepper);
 }
+
+#if CONFIG_WANT_STEPPER_MIRROR
+
+// Select the step function for a stepper with a step mirror on another port
+static void
+stepper_mirror_set_func(struct stepper *s)
+{
+    if (!(s->mirror_flags & MIR_STEP_SEP))
+        // No step mirror, or one merged into the step pin's writes
+        return;
+#if HAVE_EDGE_OPTIMIZATION
+    if (s->flags & SF_OPTIMIZED_PATH) {
+        s->time.func = stepper_event_edge_mirror;
+        return;
+    }
+#endif
+#if HAVE_AVR_OPTIMIZATION
+    if (s->flags & SF_OPTIMIZED_PATH) {
+        s->time.func = stepper_event_avr_mirror;
+        return;
+    }
+#endif
+    s->time.func = stepper_event_full_mirror;
+}
+
+// Configure a pin that carries a copy of a stepper's step or dir pin
+void
+command_config_stepper_mirror(uint32_t *args)
+{
+    struct stepper *s = stepper_oid_lookup(args[0]);
+    uint_fast8_t is_dir = !!args[1], invert = !!args[3];
+    // Bits for the step mirror; the dir mirror uses the same bits << 3
+    uint_fast8_t shift = is_dir ? 3 : 0;
+    if (s->count || s->mirror_flags & (MIR_STEP << shift))
+        shutdown("Invalid stepper mirror config");
+    // The pins are at their configured state (dir=0, step=unstep)
+    uint32_t val = (is_dir ? 0 : !!(s->flags & SF_INVERT_STEP)) ^ invert;
+    struct gpio_out m = gpio_out_setup(args[2], val);
+    uint_fast8_t mf = MIR_STEP | (invert ? MIR_STEP_INV : 0);
+    int merged = 0;
+#if CONFIG_HAVE_GPIO_OUT_PAIR
+    merged = gpio_out_merge(is_dir ? &s->dir_pin : &s->step_pin, m);
+#endif
+    if (!merged)
+        mf |= MIR_STEP_SEP;
+    if (is_dir)
+        s->dir_mirror = m;
+    else
+        s->step_mirror = m;
+    s->mirror_flags |= mf << shift;
+    stepper_mirror_set_func(s);
+}
+DECL_COMMAND(command_config_stepper_mirror, "config_stepper_mirror oid=%c"
+             " is_dir=%c pin=%u invert=%c");
+
+// Set a stepper pin (and its mirror) to a given state.  The 'mf' flags
+// use the MIR_STEP bits (callers shift the dir bits down).
+static void
+stepper_pin_write(struct gpio_out *pin, struct gpio_out real
+                  , struct gpio_out mirror, uint_fast8_t mf, uint32_t val)
+{
+    gpio_out_write(real, val);
+    if (!(mf & MIR_STEP))
+        return;
+    gpio_out_write(mirror, !!val ^ !!(mf & MIR_STEP_INV));
+#if CONFIG_HAVE_GPIO_OUT_PAIR
+    if (!(mf & MIR_STEP_SEP)) {
+        // Rebuild the merged pin from the pins' new state
+        *pin = real;
+        gpio_out_merge(pin, mirror);
+    }
+#endif
+}
+
+#endif
 
 // Schedule a set of steps with a given timing
 void
@@ -357,11 +527,21 @@ stepper_stop(struct trsync_signal *tss, uint8_t reason)
     s->count = 0;
     s->flags = ((s->flags & (SF_INVERT_STEP|SF_SINGLE_SCHED|SF_OPTIMIZED_PATH))
                 | SF_NEED_RESET);
+#if CONFIG_WANT_STEPPER_MIRROR
+    stepper_pin_write(&s->dir_pin, s->dir_real, s->dir_mirror
+                      , s->mirror_flags >> 3, 0);
+    if (!(s->flags & SF_SINGLE_SCHED)
+        || (HAVE_AVR_OPTIMIZATION && s->flags & SF_OPTIMIZED_PATH))
+        // Must return step pin to "unstep" state
+        stepper_pin_write(&s->step_pin, s->step_real, s->step_mirror
+                          , s->mirror_flags, s->flags & SF_INVERT_STEP);
+#else
     gpio_out_write(s->dir_pin, 0);
     if (!(s->flags & SF_SINGLE_SCHED)
         || (HAVE_AVR_OPTIMIZATION && s->flags & SF_OPTIMIZED_PATH))
         // Must return step pin to "unstep" state
         gpio_out_write(s->step_pin, s->flags & SF_INVERT_STEP);
+#endif
     while (!move_queue_empty(&s->mq)) {
         struct move_node *mn = move_queue_pop(&s->mq);
         struct stepper_move *m = container_of(mn, struct stepper_move, node);

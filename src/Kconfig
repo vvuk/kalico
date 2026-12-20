@@ -379,6 +379,19 @@ config WANT_STEPPER_OPTIMIZED_BOTH_EDGE
         performance by about 20% for traditional drivers (those that
         take a step only on the "rising" or "falling" level of the
         step pin).
+config WANT_STEPPER_MIRROR
+    bool "Support stepper step/dir mirror pins" if LOW_LEVEL_OPTIONS
+    depends on HAVE_GPIO
+    default n
+    help
+        Support the step_pin_mirror and dir_pin_mirror stepper config
+        options.  These drive spare pins with an exact copy of a
+        stepper's step and dir signals (eg, for a logic analyzer).
+        Steppers without mirror pins run the same step code as when
+        this option is disabled.  If unsure, select "N".
+config HAVE_GPIO_OUT_PAIR
+    # Board has gpio_out_merge() and gpio_out_toggle_pair_noirq()
+    bool
 
 # Support setting gpio state at startup
 config INITIAL_PINS

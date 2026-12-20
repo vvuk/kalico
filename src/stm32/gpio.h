@@ -15,6 +15,8 @@ void gpio_out_reset(struct gpio_out g, uint32_t val);
 void gpio_out_toggle_noirq(struct gpio_out g);
 void gpio_out_toggle(struct gpio_out g);
 void gpio_out_write(struct gpio_out g, uint32_t val);
+int gpio_out_merge(struct gpio_out *g, struct gpio_out m);
+void gpio_out_toggle_pair_noirq(struct gpio_out a, struct gpio_out b);
 
 struct gpio_in {
     void *regs;
