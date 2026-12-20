@@ -295,6 +295,24 @@ microsteps:
 #   The default is 0.000000100 (100ns) for TMC steppers that are
 #   configured in UART or SPI mode, and the default is 0.000002 (which
 #   is 2us) for all other steppers.
+#step_pin_mirror:
+#dir_pin_mirror:
+#   Optional spare pins that carry an exact copy of the step_pin and
+#   dir_pin signals (for example, to attach a logic analyzer). A
+#   mirror pin shows the same electrical level as the pin it copies
+#   (including when that pin is inverted with "!"); use "!" on the
+#   mirror pin for an inverted copy. Either option may be given
+#   without the other. A mirror pin must be on the same
+#   micro-controller as the stepper, and the micro-controller code
+#   must be built with "Support stepper step/dir mirror pins"
+#   (CONFIG_WANT_STEPPER_MIRROR) enabled. On stm32 micro-controllers
+#   a mirror on the same GPIO port as the pin it copies changes in
+#   the same register write as that pin, so both edges are
+#   simultaneous and the step timing is unchanged; a mirror on a
+#   different port is written immediately after the pin it copies.
+#   On other micro-controllers the mirror is always written
+#   immediately after the pin it copies. The default is to not use
+#   mirror pins.
 endstop_pin:
 #   Endstop switch detection pin. If this endstop pin is on a
 #   different mcu than the stepper motor then it enables "multi-mcu

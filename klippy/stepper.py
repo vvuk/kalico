@@ -33,6 +33,8 @@ class MCU_stepper:
         steps_per_rotation,
         step_pulse_duration=None,
         units_in_radians=False,
+        step_mirror_params=None,
+        dir_mirror_params=None,
     ):
         self._name = config.get_name()
         self._rotation_dist = rotation_dist
@@ -52,6 +54,19 @@ class MCU_stepper:
             )
         self._dir_pin = dir_pin_params["pin"]
         self._invert_dir = self._orig_invert_dir = dir_pin_params["invert"]
+        # Optional mirror pins (copies of the step and dir signals)
+        self._mirror_pins = []
+        for is_dir, opt, params in [
+            (0, "step_pin_mirror", step_mirror_params),
+            (1, "dir_pin_mirror", dir_mirror_params),
+        ]:
+            if params is None:
+                continue
+            if params["chip"] is not mcu:
+                raise printer.config_error(
+                    "Stepper %s must be on same mcu as step pin" % (opt,)
+                )
+            self._mirror_pins.append((is_dir, params["pin"], params["invert"]))
         self._step_both_edge = self._req_step_both_edge = False
         self._mcu_position_offset = 0.0
         self._reset_cmd_tag = self._get_position_cmd = None
@@ -148,6 +163,22 @@ class MCU_stepper:
                 step_pulse_ticks,
             )
         )
+        if self._mirror_pins:
+            mirror_fmt = (
+                "config_stepper_mirror oid=%c is_dir=%c pin=%u invert=%c"
+            )
+            if self._mcu.try_lookup_command(mirror_fmt) is None:
+                raise self._mcu.get_printer().config_error(
+                    "Stepper '%s' has mirror pins, but mcu '%s' does not"
+                    " support them (build the micro-controller code with"
+                    " 'Support stepper step/dir mirror pins' enabled)"
+                    % (self._name, self._mcu.get_name())
+                )
+        for is_dir, pin, invert in self._mirror_pins:
+            self._mcu.add_config_cmd(
+                "config_stepper_mirror oid=%d is_dir=%d pin=%s invert=%d"
+                % (self._oid, is_dir, pin, invert)
+            )
         self._mcu.add_config_cmd(
             "reset_step_clock oid=%d clock=0" % (self._oid,), on_restart=True
         )
@@ -344,6 +375,12 @@ def PrinterStepper(config, units_in_radians=False):
     step_pin_params = ppins.lookup_pin(step_pin, can_invert=True)
     dir_pin = config.get("dir_pin")
     dir_pin_params = ppins.lookup_pin(dir_pin, can_invert=True)
+    mirror_params = []
+    for opt in ["step_pin_mirror", "dir_pin_mirror"]:
+        pin = config.get(opt, None)
+        if pin is not None:
+            pin = ppins.lookup_pin(pin, can_invert=True)
+        mirror_params.append(pin)
     rotation_dist, steps_per_rotation = parse_step_distance(
         config, units_in_radians, True
     )
@@ -358,6 +395,7 @@ def PrinterStepper(config, units_in_radians=False):
         steps_per_rotation,
         step_pulse_duration,
         units_in_radians,
+        *mirror_params,
     )
     # Register with helper modules
     for mname in ["stepper_enable", "force_move", "motion_report"]:

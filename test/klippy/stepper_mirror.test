@@ -1,0 +1,35 @@
+# Test case for stepper step_pin_mirror and dir_pin_mirror
+CONFIG stepper_mirror.cfg
+DICTIONARY stm32h750-mirror.dict
+
+# Start by homing the printer.
+G28
+G1 F6000
+
+# Z / X / Y moves
+G1 Z1
+G1 X1
+G1 Y1
+
+# Moves with direction changes
+G1 X20 Y20 Z10
+G1 X5 Y5 Z2
+G1 X30 Y10 Z5
+
+# Extruder moves
+M83
+G1 E5
+G1 E-2
+
+# Manual stepper with mirrors
+MANUAL_STEPPER STEPPER=mirrored_stepper ENABLE=1
+MANUAL_STEPPER STEPPER=mirrored_stepper SET_POSITION=0
+MANUAL_STEPPER STEPPER=mirrored_stepper MOVE=10 SPEED=10
+MANUAL_STEPPER STEPPER=mirrored_stepper MOVE=2
+
+# Verify stepper_buzz
+STEPPER_BUZZ STEPPER=stepper_x
+STEPPER_BUZZ STEPPER=stepper_z1
+
+# Motor off
+M84

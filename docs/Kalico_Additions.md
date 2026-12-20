@@ -16,6 +16,7 @@
 - [`[firmware_retraction] z_hop_height`](./Config_Reference.md#firmware_retraction) adds an automatic z hop when using firmware retraction
 - [`[constants]` and `${constants.value}`](./Config_Reference.md#configuration-references) allow re-using values in your configuration
 - [`[include]` variables](./Config_Reference.md#include) let one included file be reused with different values, e.g. one board config for several toolhead MCUs
+- [`[stepper_X] step_pin_mirror, dir_pin_mirror`](./Config_Reference.md#stepper) copy a stepper's step and dir signals to spare pins, e.g. for a logic analyzer (needs micro-controller code built with "Support stepper step/dir mirror pins")
 
 ## Enhanced behavior
 
